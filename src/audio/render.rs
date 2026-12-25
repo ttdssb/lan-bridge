@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -13,7 +13,8 @@ use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::devices::{
-    enumerate_render_devices, find_preferred_virtual_cable, open_device_or_default, ComGuard,
+    enumerate_render_devices, find_preferred_virtual_cable, is_virtual_cable_name,
+    open_device_or_default, AudioDeviceInfo, ComGuard,
 };
 use super::jitter::JitterBuffer;
 use super::loopback::EventGuard;
@@ -53,6 +54,50 @@ impl RenderStreamKind {
     }
 }
 
+/// Shared state specifically for `RecvMic` ("一麦双用") virtual-cable routing & standby VU decay.
+pub(crate) struct RecvMicRoutingState {
+    pub monitor_speaker: Arc<AtomicBool>,
+    pub routed_to_virtual_cable: Arc<AtomicBool>,
+    pub needs_virtual_cable: Arc<AtomicBool>,
+    pub standby_vu_hold_ticks: Arc<AtomicU32>,
+}
+
+/// Resolved routing decision for `RecvMic` playback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RecvMicRoute {
+    /// User explicitly picked a specific render device ID.
+    ExplicitDevice(String),
+    /// Auto mode found a virtual audio cable (prefers `CABLE Input`).
+    AutoVirtualCable { id: String, name: String },
+    /// Auto mode with no virtual cable and `monitor_speaker == false`: do NOT play to speakers.
+    WaitingForVirtualCable,
+    /// Auto mode with no virtual cable and `monitor_speaker == true`: play to default speaker for testing.
+    MonitorDefaultSpeaker,
+}
+
+/// Pure routing decision function for `RecvMic` ("一麦双用").
+pub(crate) fn decide_recv_mic_route(
+    configured_device_id: &str,
+    render_devices: &[AudioDeviceInfo],
+    monitor_speaker: bool,
+) -> RecvMicRoute {
+    let trimmed = configured_device_id.trim();
+    if !trimmed.is_empty() {
+        return RecvMicRoute::ExplicitDevice(trimmed.to_string());
+    }
+    if let Some(vc) = find_preferred_virtual_cable(render_devices) {
+        return RecvMicRoute::AutoVirtualCable {
+            id: vc.id,
+            name: vc.name,
+        };
+    }
+    if monitor_speaker {
+        RecvMicRoute::MonitorDefaultSpeaker
+    } else {
+        RecvMicRoute::WaitingForVirtualCable
+    }
+}
+
 /// Spawn an independent WASAPI audio playback thread for either Remote System Audio or Remote Mic Audio.
 pub(crate) fn spawn_render_thread(
     kind: RenderStreamKind,
@@ -60,17 +105,19 @@ pub(crate) fn spawn_render_thread(
     atomics: Arc<ChannelAtomics>,
     jitter: Arc<JitterBuffer>,
     device_id: String,
+    mic_routing: Option<RecvMicRoutingState>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
         .name(kind.thread_name().into())
         .spawn(move || {
-            run_render_worker(kind, stop_flag, atomics, jitter, &device_id);
+            run_render_worker(kind, stop_flag, atomics, jitter, &device_id, mic_routing);
         })
         .expect("failed to spawn audio render thread")
 }
 
 enum RenderExit {
     DeviceInvalidated,
+    RouteChanged,
     Fatal(String),
 }
 
@@ -80,6 +127,7 @@ fn run_render_worker(
     atomics: Arc<ChannelAtomics>,
     jitter: Arc<JitterBuffer>,
     device_id: &str,
+    mic_routing: Option<RecvMicRoutingState>,
 ) {
     let _com = match ComGuard::init_mta() {
         Ok(guard) => guard,
@@ -90,8 +138,19 @@ fn run_render_worker(
     };
 
     while !stop_flag.load(Ordering::Relaxed) {
-        match run_render_session(kind, &stop_flag, &atomics, &jitter, device_id) {
+        match run_render_session(
+            kind,
+            &stop_flag,
+            &atomics,
+            &jitter,
+            device_id,
+            mic_routing.as_ref(),
+        ) {
             Ok(()) => break,
+            Err(RenderExit::RouteChanged) => {
+                // Virtual cable appeared or speaker monitoring toggled; re-evaluate route immediately.
+                continue;
+            }
             Err(RenderExit::DeviceInvalidated) => {
                 atomics.set_level(0.0);
                 atomics.set_status(Some(String::from("输出设备变化，正在重连...")));
@@ -99,6 +158,12 @@ fn run_render_worker(
             }
             Err(RenderExit::Fatal(msg)) => {
                 atomics.set_level(0.0);
+                atomics.set_device_name(None);
+                if let Some(ref routing) = mic_routing {
+                    routing
+                        .routed_to_virtual_cable
+                        .store(false, Ordering::Relaxed);
+                }
                 atomics.set_error(Some(msg));
                 sleep_interruptible(&stop_flag, Duration::from_millis(800));
             }
@@ -108,21 +173,62 @@ fn run_render_worker(
     atomics.set_level(0.0);
 }
 
-fn resolve_target_device_id(kind: RenderStreamKind, configured_id: &str) -> (String, bool) {
-    let trimmed = configured_id.trim();
-    if !trimmed.is_empty() {
-        return (trimmed.to_string(), false);
-    }
+fn run_virtual_cable_standby(
+    stop_flag: &AtomicBool,
+    atomics: &ChannelAtomics,
+    jitter: &JitterBuffer,
+    routing: &RecvMicRoutingState,
+) -> Result<(), RenderExit> {
+    // Never open speakers; clear any stale queued playback frames and advertise standby state.
+    jitter.clear();
+    routing
+        .routed_to_virtual_cable
+        .store(false, Ordering::Relaxed);
+    routing.needs_virtual_cable.store(true, Ordering::Relaxed);
+    atomics.set_error(None);
+    atomics.set_device_name(None);
+    atomics.set_status(Some(String::from(
+        "需安装 VB-Cable 驱动才能作为本机麦克风（未外放到扬声器）",
+    )));
 
-    // Player 2 (Remote Mic): auto-select VB-Cable ("CABLE Input") if available when device_id is empty.
-    if kind == RenderStreamKind::RemoteMic {
-        let render_devices = enumerate_render_devices();
-        if let Some(vc) = find_preferred_virtual_cable(&render_devices) {
-            return (vc.id, true);
+    let mut probe_ticks: u32 = 0;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        // If user toggled speaker monitoring ON, exit standby immediately to open default speaker.
+        if routing.monitor_speaker.load(Ordering::Relaxed) {
+            return Err(RenderExit::RouteChanged);
         }
+
+        // Smoothly decay standby VU level once incoming remote mic packets pause (>80ms).
+        let hold = routing.standby_vu_hold_ticks.load(Ordering::Relaxed);
+        if hold > 0 {
+            let _ = routing.standby_vu_hold_ticks.compare_exchange(
+                hold,
+                hold - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        } else {
+            let cur = atomics.level();
+            if cur > 0.0 {
+                atomics.set_level(decay_vu_level(cur));
+            }
+        }
+
+        // Periodically (~2.5s) check if user just installed VB-Cable so it auto-activates seamlessly.
+        probe_ticks = probe_ticks.wrapping_add(1);
+        if probe_ticks >= 125 {
+            probe_ticks = 0;
+            let devs = enumerate_render_devices();
+            if find_preferred_virtual_cable(&devs).is_some() {
+                return Err(RenderExit::RouteChanged);
+            }
+        }
+
+        thread::sleep(Duration::from_millis(20));
     }
 
-    (String::new(), false)
+    Ok(())
 }
 
 fn run_render_session(
@@ -131,15 +237,43 @@ fn run_render_session(
     atomics: &ChannelAtomics,
     jitter: &JitterBuffer,
     configured_device_id: &str,
+    mic_routing: Option<&RecvMicRoutingState>,
 ) -> Result<(), RenderExit> {
+    // Resolve routing first so WaitingForVirtualCable never even creates a WASAPI client or touches speakers.
+    let (resolved_id, auto_selected_virtual, is_speaker_monitor) = match kind {
+        RenderStreamKind::RemoteSystem => (configured_device_id.trim().to_string(), false, false),
+        RenderStreamKind::RemoteMic => {
+            let monitor_speaker = mic_routing
+                .map(|r| r.monitor_speaker.load(Ordering::Relaxed))
+                .unwrap_or(false);
+            let route = if configured_device_id.trim().is_empty() {
+                let devs = enumerate_render_devices();
+                decide_recv_mic_route(configured_device_id, &devs, monitor_speaker)
+            } else {
+                RecvMicRoute::ExplicitDevice(configured_device_id.trim().to_string())
+            };
+
+            match route {
+                RecvMicRoute::WaitingForVirtualCable => {
+                    if let Some(routing) = mic_routing {
+                        return run_virtual_cable_standby(stop_flag, atomics, jitter, routing);
+                    }
+                    return Ok(());
+                }
+                RecvMicRoute::AutoVirtualCable { id, .. } => (id, true, false),
+                RecvMicRoute::MonitorDefaultSpeaker => (String::new(), false, true),
+                RecvMicRoute::ExplicitDevice(id) => (id, false, false),
+            }
+        }
+    };
+
     // Declare event before audio_client so audio_client drops BEFORE CloseHandle(event.0).
     let event = EventGuard::create_auto_reset().map_err(RenderExit::Fatal)?;
 
-    let (resolved_id, auto_selected_virtual) =
-        resolve_target_device_id(kind, configured_device_id);
-
     let (device, device_name, fallback_note) =
         open_device_or_default(eRender, &resolved_id).map_err(RenderExit::Fatal)?;
+
+    let routed_virtual = is_virtual_cable_name(&device_name);
 
     let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
         .map_err(|e| RenderExit::Fatal(format!("激活{}输出设备失败: {e}", kind.label())))?;
@@ -198,10 +332,20 @@ fn run_render_session(
     }
 
     atomics.set_error(None);
+    atomics.set_device_name(Some(device_name.clone()));
+    if let Some(routing) = mic_routing {
+        routing
+            .routed_to_virtual_cable
+            .store(routed_virtual, Ordering::Relaxed);
+        routing.needs_virtual_cable.store(false, Ordering::Relaxed);
+    }
+
     let status = if let Some(note) = fallback_note {
         note
-    } else if auto_selected_virtual {
-        format!("已自动路由虚拟线: {device_name}")
+    } else if auto_selected_virtual || (kind == RenderStreamKind::RemoteMic && routed_virtual) {
+        format!("虚拟麦已路由: {device_name}")
+    } else if is_speaker_monitor {
+        format!("扬声器试听中: {device_name}")
     } else {
         format!("输出中: {device_name}")
     };
@@ -213,6 +357,16 @@ fn run_render_session(
     let mut exit_reason: Result<(), RenderExit> = Ok(());
 
     while !stop_flag.load(Ordering::Relaxed) {
+        // If monitoring on speaker in auto mode and user turns monitor OFF, stop immediately.
+        if is_speaker_monitor {
+            if let Some(routing) = mic_routing {
+                if !routing.monitor_speaker.load(Ordering::Relaxed) {
+                    exit_reason = Err(RenderExit::RouteChanged);
+                    break;
+                }
+            }
+        }
+
         let wait = unsafe { WaitForSingleObject(event.0, 20) };
         if stop_flag.load(Ordering::Relaxed) {
             break;
@@ -326,5 +480,67 @@ fn sleep_interruptible(stop_flag: &AtomicBool, total: Duration) {
         let s = step.min(total - elapsed);
         thread::sleep(s);
         elapsed += s;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_devices(with_vb_cable: bool) -> Vec<AudioDeviceInfo> {
+        let mut list = vec![AudioDeviceInfo {
+            id: "spk-1".into(),
+            name: "Speakers (Realtek(R) Audio)".into(),
+            is_default: true,
+            is_virtual_cable: false,
+        }];
+        if with_vb_cable {
+            list.push(AudioDeviceInfo {
+                id: "vbc-1".into(),
+                name: "CABLE Input (VB-Audio Virtual Cable)".into(),
+                is_default: false,
+                is_virtual_cable: true,
+            });
+        }
+        list
+    }
+
+    #[test]
+    fn test_recv_mic_route_explicit_device_always_respected() {
+        let devs = sample_devices(true);
+        assert_eq!(
+            decide_recv_mic_route("spk-1", &devs, false),
+            RecvMicRoute::ExplicitDevice("spk-1".into())
+        );
+    }
+
+    #[test]
+    fn test_recv_mic_route_auto_picks_virtual_cable_when_present() {
+        let devs = sample_devices(true);
+        assert_eq!(
+            decide_recv_mic_route("", &devs, false),
+            RecvMicRoute::AutoVirtualCable {
+                id: "vbc-1".into(),
+                name: "CABLE Input (VB-Audio Virtual Cable)".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_recv_mic_route_never_blasts_speakers_by_default_without_virtual_cable() {
+        let devs = sample_devices(false);
+        assert_eq!(
+            decide_recv_mic_route("", &devs, false),
+            RecvMicRoute::WaitingForVirtualCable
+        );
+    }
+
+    #[test]
+    fn test_recv_mic_route_allows_speaker_monitor_only_when_explicitly_enabled() {
+        let devs = sample_devices(false);
+        assert_eq!(
+            decide_recv_mic_route("", &devs, true),
+            RecvMicRoute::MonitorDefaultSpeaker
+        );
     }
 }

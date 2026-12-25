@@ -16,10 +16,14 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ILCreateFromPathW, ILFree, IShellItem,
-    SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, FOS_ALLOWMULTISELECT,
+    SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, ShellExecuteW, FOS_ALLOWMULTISELECT,
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
     SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+/// Pinned official VB-Audio Virtual Cable download page (never accepts arbitrary URLs).
+const VBCABLE_DOWNLOAD_URL: &str = "https://vb-audio.com/Cable/";
 
 struct ComStaGuard {
     should_uninit: bool,
@@ -130,38 +134,103 @@ fn normalize_shell_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Resolve the trusted absolute path to `%SystemRoot%\explorer.exe` via Win32
-/// `GetSystemWindowsDirectoryW`, preventing CWD/app-dir binary hijack.
-fn system_explorer_path() -> io::Result<PathBuf> {
+/// Resolve the trusted `%SystemRoot%` directory via Win32 `GetSystemWindowsDirectoryW`.
+fn system_windows_dir() -> io::Result<PathBuf> {
     let mut buf = vec![0u16; 260];
     let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
-    let win_dir = if len > 0 && len < buf.len() {
-        PathBuf::from(OsString::from_wide(&buf[..len]))
+    if len > 0 && len < buf.len() {
+        Ok(PathBuf::from(OsString::from_wide(&buf[..len])))
     } else if len >= buf.len() {
         let mut bigger = vec![0u16; len + 1];
         let len2 = unsafe { GetSystemWindowsDirectoryW(Some(&mut bigger)) } as usize;
         if len2 > 0 && len2 < bigger.len() {
-            PathBuf::from(OsString::from_wide(&bigger[..len2]))
+            Ok(PathBuf::from(OsString::from_wide(&bigger[..len2])))
         } else {
-            return Err(io::Error::new(
+            Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "无法定位 Windows 系统目录",
-            ));
+            ))
         }
     } else {
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::NotFound,
             "无法定位 Windows 系统目录",
-        ));
-    };
+        ))
+    }
+}
 
-    let explorer = win_dir.join("explorer.exe");
+/// Resolve the trusted absolute path to `%SystemRoot%\explorer.exe` via Win32
+/// `GetSystemWindowsDirectoryW`, preventing CWD/app-dir binary hijack.
+fn system_explorer_path() -> io::Result<PathBuf> {
+    let explorer = system_windows_dir()?.join("explorer.exe");
     if explorer.is_file() {
         Ok(explorer)
     } else {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
             "未找到系统 explorer.exe",
+        ))
+    }
+}
+
+/// Resolve the trusted absolute path to `%SystemRoot%\System32\rundll32.exe`
+/// and `%SystemRoot%\System32\mmsys.cpl`.
+fn system_sound_cpl_paths() -> io::Result<(PathBuf, PathBuf)> {
+    let sys32 = system_windows_dir()?.join("System32");
+    let rundll32 = sys32.join("rundll32.exe");
+    if !rundll32.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "未找到系统 rundll32.exe",
+        ));
+    }
+    let mmsys = sys32.join("mmsys.cpl");
+    if !mmsys.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "未找到系统 mmsys.cpl",
+        ));
+    }
+    Ok((rundll32, mmsys))
+}
+
+/// Open Windows Sound -> Recording devices tab (`mmsys.cpl,,1`) directly via
+/// absolute `%SystemRoot%\System32\rundll32.exe` and `%SystemRoot%\System32\mmsys.cpl,,1`.
+pub fn open_sound_recording_settings() -> Result<(), String> {
+    let (rundll32, mmsys) =
+        system_sound_cpl_paths().map_err(|e| format!("无法定位系统声音设置程序: {e}"))?;
+    let mut cpl_arg = OsString::from(mmsys.as_os_str());
+    cpl_arg.push(",,1");
+    Command::new(rundll32)
+        .arg("shell32.dll,Control_RunDLL")
+        .arg(cpl_arg)
+        .spawn()
+        .map_err(|e| format!("打开 Windows 录音设置失败: {e}"))?;
+    Ok(())
+}
+
+/// Open the pinned official VB-Cable download page (`https://vb-audio.com/Cable/`)
+/// in the default browser via Win32 `ShellExecuteW`. Never accepts arbitrary URLs.
+pub fn open_vbcable_download_page() -> Result<(), String> {
+    let _com = ComStaGuard::init();
+    let wide_open = to_wide_null("open");
+    let wide_url = to_wide_null(VBCABLE_DOWNLOAD_URL);
+    let ret = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(wide_open.as_ptr()),
+            PCWSTR(wide_url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (ret.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "无法打开浏览器访问 VB-Cable 官网 (code={})",
+            ret.0 as isize
         ))
     }
 }
@@ -362,6 +431,29 @@ mod tests {
             exe.file_name().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()),
             Some("explorer.exe".to_string())
         );
+    }
+
+    #[test]
+    fn test_system_rundll32_path_is_absolute_system_binary() {
+        let (exe, mmsys) = system_sound_cpl_paths().expect("resolve system rundll32.exe & mmsys.cpl");
+        assert!(exe.is_absolute());
+        assert!(exe.is_file());
+        assert_eq!(
+            exe.file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase()),
+            Some("rundll32.exe".to_string())
+        );
+        assert!(mmsys.is_absolute());
+        assert!(mmsys.is_file());
+        assert_eq!(
+            mmsys
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase()),
+            Some("mmsys.cpl".to_string())
+        );
+        assert_eq!(VBCABLE_DOWNLOAD_URL, "https://vb-audio.com/Cable/");
     }
 
     #[test]

@@ -94,6 +94,8 @@ pub struct AppConfig {
     pub recv_mic: ChannelConfig,
     #[serde(default = "default_mic_noise_gate_db")]
     pub mic_noise_gate_db: f32,
+    #[serde(default)]
+    pub recv_mic_monitor_speaker: bool,
     #[serde(default = "default_save_dir")]
     pub save_dir: String,
     pub auto_accept_files: bool,
@@ -112,6 +114,7 @@ impl Default for AppConfig {
             send_mic: ChannelConfig::disabled_default(),
             recv_mic: ChannelConfig::default(),
             mic_noise_gate_db: DEFAULT_MIC_NOISE_GATE_DB,
+            recv_mic_monitor_speaker: false,
             save_dir: default_save_dir(),
             auto_accept_files: false,
         }
@@ -274,6 +277,7 @@ mod tests {
             peer_ip: " 192.168.1.50 ".into(),
             buffer_ms: 12,
             mic_noise_gate_db: -5.0,
+            recv_mic_monitor_speaker: true,
             auto_accept_files: true,
             ..AppConfig::default()
         };
@@ -294,6 +298,7 @@ mod tests {
         assert!((loaded.send_sys.volume - 2.0).abs() < f32::EPSILON);
         assert!((loaded.recv_mic.volume - 0.0).abs() < f32::EPSILON);
         assert!((loaded.mic_noise_gate_db - (-10.0)).abs() < f32::EPSILON);
+        assert!(loaded.recv_mic_monitor_speaker);
         assert!(loaded.auto_accept_files);
         assert_eq!(loaded.discovery_port, 45800);
         assert_eq!(loaded.audio_port, 45801);
@@ -311,6 +316,7 @@ mod tests {
         assert!(cfg.recv_sys.enabled);
         assert!(!cfg.send_mic.enabled);
         assert!(cfg.recv_mic.enabled);
+        assert!(!cfg.recv_mic_monitor_speaker);
         assert_eq!(cfg.audio_port, 45801);
         assert!(!cfg.save_dir.is_empty());
     }

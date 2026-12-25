@@ -5,6 +5,7 @@ mod audio;
 mod config;
 #[allow(dead_code)]
 mod net;
+#[allow(dead_code)]
 mod ui;
 mod win_dialog;
 
@@ -118,22 +119,22 @@ fn build_app_icon() -> egui::IconData {
                 continue;
             }
 
-            let mut r = 20u8;
-            let mut g = 28u8;
-            let mut b = 42u8;
+            let mut r = 13u8;
+            let mut g = 15u8;
+            let mut b = 21u8;
             let a = if sdf > -0.5 {
                 ((0.5 - sdf).clamp(0.0, 1.0) * 255.0) as u8
             } else {
                 255u8
             };
 
-            // Subtle glowing border
+            // Subtle border matching matte obsidian + studio blue accent
             if sdf > -1.8 {
-                r = 56;
-                g = 189;
-                b = 248;
+                r = 79;
+                g = 140;
+                b = 255;
             } else {
-                // Upper right-pointing sky bar (send)
+                // Upper right-pointing studio blue bar (send)
                 let in_top_bar = (7..=22).contains(&x) && (10..=12).contains(&y);
                 let in_top_tip =
                     x >= 20 && x <= 25 && (y as i32 - 11).abs() <= (25 - x as i32).min(3);
@@ -143,9 +144,9 @@ fn build_app_icon() -> egui::IconData {
                     x >= 6 && x <= 11 && (y as i32 - 20).abs() <= (x as i32 - 6).min(3);
 
                 if in_top_bar || in_top_tip {
-                    r = 56;
-                    g = 189;
-                    b = 248;
+                    r = 79;
+                    g = 140;
+                    b = 255;
                 } else if in_bot_bar || in_bot_tip {
                     r = 52;
                     g = 211;
@@ -229,8 +230,9 @@ impl AppCore {
     }
 
     fn refresh_devices(&self) {
-        let render = to_ui_devices(&self.audio.list_render_devices());
-        let capture = to_ui_devices(&self.audio.list_capture_devices());
+        let (render_raw, capture_raw) = self.audio.refresh_devices();
+        let render = to_ui_devices(&render_raw);
+        let capture = to_ui_devices(&capture_raw);
         let has_virtual_cable = render.iter().any(|d| d.is_virtual_cable);
         if let Ok(mut guard) = self.devices.lock() {
             guard.render = render;
@@ -337,6 +339,7 @@ impl LanBridgeBackend {
             send_mic: to_audio_channel_cfg(&cfg.send_mic),
             recv_mic: to_audio_channel_cfg(&cfg.recv_mic),
             mic_noise_gate_db: cfg.mic_noise_gate_db,
+            recv_mic_monitor_speaker: cfg.recv_mic_monitor_speaker,
         };
         let audio = Arc::new(AudioEngine::new(audio_cfg));
 
@@ -581,6 +584,10 @@ impl UiBackend for LanBridgeBackend {
                 ),
             },
             mic_noise_gate_db: cfg.mic_noise_gate_db,
+            recv_mic_routed_to_virtual_cable: metrics.recv_mic_routed_to_virtual_cable,
+            recv_mic_needs_virtual_cable: metrics.recv_mic_needs_virtual_cable,
+            recv_mic_monitor_speaker: cfg.recv_mic_monitor_speaker,
+            recv_mic_device_name: metrics.recv_mic_device_name,
             save_dir: cfg.save_dir,
             auto_accept_files: cfg.auto_accept_files,
             transfers,
@@ -678,6 +685,29 @@ impl UiBackend for LanBridgeBackend {
                 self.core.mutate_config(false, |cfg| {
                     cfg.mic_noise_gate_db = clamped;
                 });
+            }
+            UiAction::SetRecvMicMonitorSpeaker(allow) => {
+                self.core.audio.set_recv_mic_monitor_speaker(allow);
+                self.core.mutate_config(true, |cfg| {
+                    cfg.recv_mic_monitor_speaker = allow;
+                });
+                if allow {
+                    self.core
+                        .set_notice("已开启扬声器试听（仅建议用于临时测试）", false);
+                } else {
+                    self.core
+                        .set_notice("已关闭扬声器试听（仅路由至虚拟麦克风）", false);
+                }
+            }
+            UiAction::OpenSoundRecordingSettings => {
+                if let Err(err) = win_dialog::open_sound_recording_settings() {
+                    self.core.set_notice(err, true);
+                }
+            }
+            UiAction::OpenVbCableDownloadUrl => {
+                if let Err(err) = win_dialog::open_vbcable_download_page() {
+                    self.core.set_notice(err, true);
+                }
             }
             UiAction::PickAndSendFiles => {
                 self.spawn_dialog_task(|core| {

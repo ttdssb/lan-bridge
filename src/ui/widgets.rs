@@ -1,292 +1,209 @@
+use std::f32::consts::PI;
+
 use egui::{
-    Color32, CornerRadius, Id, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
+    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     pos2, vec2,
 };
 
+use super::anim::{AnimEngine, LiquidVuState};
 use super::theme::palette;
 
-/// Per-channel smoothed VU level & peak-hold tracker for buttery 30fps studio meters.
-#[derive(Debug, Clone, Default)]
-pub struct VuMeterState {
-    pub smooth_level: f32,
-    pub peak_level: f32,
-    peak_hold_ticks: u8,
-}
-
-impl VuMeterState {
-    pub fn update(&mut self, raw_level: f32, active: bool) {
-        let target = if active {
-            // Slight perceptual curve so quiet speech/music is still nicely visible on the meter.
-            raw_level.clamp(0.0, 1.0).powf(0.68)
-        } else {
-            0.0
-        };
-
-        // Fast attack, smooth decay
-        if target >= self.smooth_level {
-            self.smooth_level = self.smooth_level * 0.25 + target * 0.75;
-        } else {
-            self.smooth_level = (self.smooth_level * 0.84).max(target);
-            if self.smooth_level < 0.004 {
-                self.smooth_level = 0.0;
-            }
-        }
-
-        // Peak hold with gentle falloff
-        if self.smooth_level >= self.peak_level {
-            self.peak_level = self.smooth_level;
-            self.peak_hold_ticks = 16; // ~0.5s hold at 30fps
-        } else if self.peak_hold_ticks > 0 {
-            self.peak_hold_ticks -= 1;
-        } else {
-            self.peak_level = (self.peak_level - 0.028).max(self.smooth_level);
-        }
+/// Draws a razor-thin horizontal hairline divider inset from card edges.
+pub fn hairline_divider(ui: &mut Ui, inset_x: f32) {
+    let w = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let line_rect = Rect::from_min_max(
+            pos2(rect.left() + inset_x, rect.top()),
+            pos2((rect.right() - inset_x).max(rect.left() + inset_x), rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(line_rect, CornerRadius::ZERO, palette::HAIRLINE_DIVIDER);
     }
 }
 
-/// Modern desktop pill toggle switch with smooth animated thumb.
-pub fn toggle_switch(ui: &mut Ui, on: &mut bool, active_color: Color32) -> Response {
-    let desired_size = vec2(36.0, 20.0);
-    let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
+/// Gliding segmented pill selector (used for top navigation tabs and buffer latency presets).
+/// Returns `Some(new_index)` when user clicks a different option.
+pub fn segmented_pill(
+    ui: &mut Ui,
+    anim: &mut AnimEngine,
+    id: Id,
+    labels: &[&str],
+    selected: usize,
+    seg_width: f32,
+    height: f32,
+    badge_index: Option<usize>,
+) -> Option<usize> {
+    let count = labels.len().max(1);
+    let pad = 3.0;
+    let total_w = seg_width * count as f32 + pad * 2.0;
+    let (outer_rect, _) = ui.allocate_exact_size(vec2(total_w, height), Sense::hover());
+
+    // Spring-glided active pill position in segment index space
+    let glide = anim.spring(id.with("glide"), selected as f32, 380.0, 38.0);
+    let mut clicked_idx = None;
+
+    if ui.is_rect_visible(outer_rect) {
+        let p = ui.painter();
+        p.rect(
+            outer_rect,
+            CornerRadius::same(10),
+            palette::BG_ELEVATED,
+            Stroke::new(1.0_f32, palette::HAIRLINE),
+            StrokeKind::Inside,
+        );
+
+        let inner_h = height - pad * 2.0;
+        let pill_x = outer_rect.left() + pad + glide * seg_width;
+        let pill_rect = Rect::from_min_size(
+            pos2(pill_x, outer_rect.top() + pad),
+            vec2(seg_width, inner_h),
+        );
+
+        // Elevated active highlight capsule with subtle top specular hairline
+        p.rect(
+            pill_rect,
+            CornerRadius::same(7),
+            palette::BG_PILL_ACTIVE,
+            Stroke::new(1.0_f32, palette::HAIRLINE_STRONG),
+            StrokeKind::Inside,
+        );
+    }
+
+    for (idx, &label) in labels.iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            pos2(outer_rect.left() + pad + idx as f32 * seg_width, outer_rect.top() + pad),
+            vec2(seg_width, height - pad * 2.0),
+        );
+        let resp = ui.interact(seg_rect, id.with(("seg", idx)), Sense::click());
+        let hov = anim.smooth(
+            id.with(("hov", idx)),
+            if resp.hovered() { 1.0 } else { 0.0 },
+            18.0,
+        );
+        if resp.clicked() && idx != selected {
+            clicked_idx = Some(idx);
+        }
+
+        if ui.is_rect_visible(seg_rect) {
+            let active_proximity = (1.0 - (glide - idx as f32).abs()).clamp(0.0, 1.0);
+            let text_col = lerp_color(
+                lerp_color(palette::TEXT_SECONDARY, palette::TEXT_PRIMARY, hov * 0.65),
+                palette::TEXT_PRIMARY,
+                active_proximity,
+            );
+            ui.painter().text(
+                seg_rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(12.5),
+                text_col,
+            );
+
+            // Optional subtle notification dot (e.g. pending incoming file transfer)
+            if badge_index == Some(idx) {
+                ui.painter().circle_filled(
+                    pos2(seg_rect.right() - 10.0, seg_rect.top() + 7.0),
+                    3.0,
+                    palette::ACCENT_AMBER,
+                );
+            }
+        }
+    }
+
+    clicked_idx
+}
+
+/// Tactile Apple-style spring toggle switch with smooth knob slide, color crossfade & hover glow.
+pub fn spring_toggle(
+    ui: &mut Ui,
+    anim: &mut AnimEngine,
+    id: Id,
+    on: &mut bool,
+    active_color: Color32,
+    compact: bool,
+) -> Response {
+    let size = if compact {
+        vec2(30.0, 17.0)
+    } else {
+        vec2(36.0, 20.0)
+    };
+    let (rect, mut response) = ui.push_id(id, |ui| ui.allocate_exact_size(size, Sense::click())).inner;
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
 
+    let pos = anim.spring(id.with("pos"), if *on { 1.0 } else { 0.0 }, 420.0, 38.0);
+    let hover = anim.smooth(
+        id.with("hov"),
+        if response.hovered() { 1.0 } else { 0.0 },
+        18.0,
+    );
+
     if ui.is_rect_visible(rect) {
-        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
-        let radius = rect.height() * 0.5;
+        let p = ui.painter();
+        let r = rect.height() * 0.5;
+        let off_col = lerp_color(Color32::from_rgb(38, 43, 56), Color32::from_rgb(48, 54, 70), hover);
+        let track_col = lerp_color(off_col, active_color, pos.clamp(0.0, 1.0));
 
-        let track_color = lerp_color(Color32::from_rgb(45, 55, 74), active_color, how_on);
-        let border_color = if response.hovered() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 100)
-        } else {
-            lerp_color(palette::BORDER_STRONG, active_color, how_on * 0.6)
-        };
+        // Subtle outer glow when hovered & active
+        if hover > 0.02 && pos > 0.05 {
+            let glow_alpha = (hover * pos * 42.0).round() as u8;
+            p.rect_filled(
+                rect.expand(2.0),
+                CornerRadius::same((r + 2.0).round() as u8),
+                Color32::from_rgba_unmultiplied(
+                    active_color.r(),
+                    active_color.g(),
+                    active_color.b(),
+                    glow_alpha,
+                ),
+            );
+        }
 
-        let painter = ui.painter();
-        painter.rect(
+        p.rect(
             rect,
-            CornerRadius::same(radius.round() as u8),
-            track_color,
-            Stroke::new(1.0_f32, border_color),
+            CornerRadius::same(r.round() as u8),
+            track_col,
+            Stroke::new(
+                1.0_f32,
+                lerp_color(palette::HAIRLINE_STRONG, Color32::from_rgba_unmultiplied(255, 255, 255, 45), pos * 0.5),
+            ),
             StrokeKind::Inside,
         );
 
         let pad = 2.5;
-        let thumb_r = radius - pad;
-        let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let thumb_r = r - pad;
+        let min_cx = rect.left() + r;
+        let max_cx = rect.right() - r;
+        let cx = min_cx + (max_cx - min_cx) * pos.clamp(0.0, 1.0);
         let center = pos2(cx, rect.center().y);
 
-        // Subtle thumb halo + crisp white knob
-        painter.circle_filled(
-            center + vec2(0.0, 0.5),
-            thumb_r + 0.5,
-            Color32::from_black_alpha(55),
-        );
-        painter.circle_filled(center, thumb_r, Color32::from_rgb(245, 248, 252));
+        p.circle_filled(center + vec2(0.0, 0.6), thumb_r, Color32::from_black_alpha(65));
+        p.circle_filled(center, thumb_r, Color32::from_rgb(248, 250, 252));
     }
 
     response
 }
 
-/// Segmented horizontal studio LED VU meter inside a recessed hardware trough,
-/// with green -> amber -> red gradient & peak-hold indicator.
-pub fn vu_meter(ui: &mut Ui, state: &VuMeterState, enabled: bool, muted: bool) {
-    let width = ui.available_width().max(60.0);
-    let height = 14.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-
-    let painter = ui.painter();
-
-    // Recessed studio meter trough so all 4 meters read clearly even at idle
-    painter.rect(
-        rect,
-        CornerRadius::same(4),
-        palette::BG_SURFACE,
-        Stroke::new(1.0_f32, palette::BORDER_SUBTLE),
-        StrokeKind::Inside,
-    );
-
-    let inner = rect.shrink2(vec2(3.0, 2.5));
-    let segments: usize = 24;
-    let gap = 2.0;
-    let seg_w = ((inner.width() - gap * (segments as f32 - 1.0)) / segments as f32).max(2.0);
-    let active_live = enabled && !muted;
-
-    let lit_count = if active_live {
-        (state.smooth_level.clamp(0.0, 1.0) * segments as f32).round() as usize
-    } else {
-        0
-    };
-
-    let peak_idx = if active_live && state.peak_level > 0.03 {
-        Some(
-            ((state.peak_level.clamp(0.0, 1.0) * segments as f32).ceil() as usize)
-                .saturating_sub(1)
-                .min(segments - 1),
-        )
-    } else {
-        None
-    };
-
-    for i in 0..segments {
-        let x0 = inner.left() + i as f32 * (seg_w + gap);
-        let seg_rect = Rect::from_min_size(pos2(x0, inner.top()), vec2(seg_w, inner.height()));
-        let base_color = if i < 15 {
-            palette::VU_GREEN
-        } else if i < 20 {
-            palette::VU_AMBER
-        } else {
-            palette::VU_RED
-        };
-
-        let color = if i < lit_count {
-            base_color
-        } else if peak_idx == Some(i) {
-            Color32::from_rgba_unmultiplied(base_color.r(), base_color.g(), base_color.b(), 235)
-        } else if !enabled {
-            palette::VU_OFF_DISABLED
-        } else if muted {
-            palette::VU_OFF_MUTED
-        } else {
-            palette::VU_OFF
-        };
-
-        painter.rect_filled(seg_rect, CornerRadius::same(2), color);
-    }
-}
-
-/// Studio-style volume control row: 0%..=200% custom fader with 100% unity notch,
-/// double-click reset to 100%, monospace percentage readout, and Mute button.
-/// Returns `(volume_changed, mute_toggled)`.
-pub fn volume_control(
+/// Minimalist 4px studio slider with glowing active fill, expanding thumb on hover/drag,
+/// subtle unity notch, and smooth animated glide on double-click reset.
+pub fn minimal_slider(
     ui: &mut Ui,
-    id_salt: &str,
-    volume: &mut f32,
-    muted: &mut bool,
-    accent: Color32,
-    enabled: bool,
-    mute_tooltip: &str,
-) -> (bool, bool) {
-    let mut volume_changed = false;
-    let mut mute_toggled = false;
-
-    let total_w = ui.available_width().max(140.0);
-    let readout_w = 42.0;
-    let mute_w = 56.0;
-    let spacing = 6.0;
-    let slider_w = (total_w - readout_w - mute_w - spacing * 2.0).max(54.0);
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing;
-
-        // 1. Custom 0%..=200% studio slider with center 100% tick mark & double-click reset
-        let slider_resp = studio_slider(
-            ui,
-            Id::new(id_salt).with("vol_slider"),
-            slider_w,
-            volume,
-            0.0..=2.0,
-            Some(1.0),
-            if *muted {
-                palette::TEXT_MUTED
-            } else if enabled {
-                accent
-            } else {
-                palette::BORDER_STRONG
-            },
-        );
-        if slider_resp.changed() {
-            volume_changed = true;
-        }
-        if slider_resp.double_clicked() {
-            *volume = 1.0;
-            volume_changed = true;
-        }
-        slider_resp.on_hover_text("拖动调节音量 (0% - 200%)，双击恢复 100%");
-
-        // 2. Monospace percentage readout (click/double-click resets to 100%)
-        let pct = (*volume * 100.0).round() as i32;
-        let pct_color = if *muted {
-            palette::ACCENT_CORAL
-        } else if pct > 130 {
-            palette::ACCENT_AMBER
-        } else if enabled {
-            palette::TEXT_PRIMARY
-        } else {
-            palette::TEXT_MUTED
-        };
-        let pct_resp = ui.add_sized(
-            vec2(readout_w, 22.0),
-            egui::Button::new(
-                RichText::new(format!("{pct}%"))
-                    .monospace()
-                    .size(11.5)
-                    .color(pct_color),
-            )
-            .fill(palette::BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, palette::BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(5)),
-        );
-        if pct_resp.double_clicked() {
-            *volume = 1.0;
-            volume_changed = true;
-        }
-        pct_resp.on_hover_text("双击恢复 100%");
-
-        // 3. Mute / Unmute button
-        let (mute_label, mute_fg, mute_bg, mute_border) = if *muted {
-            (
-                "已静音",
-                palette::ACCENT_CORAL,
-                palette::TINT_CORAL_BG,
-                palette::TINT_CORAL_BORDER,
-            )
-        } else {
-            (
-                "静音",
-                palette::TEXT_SECONDARY,
-                palette::BG_BUTTON,
-                palette::BORDER_SUBTLE,
-            )
-        };
-        let mute_btn = ui
-            .add_sized(
-                vec2(mute_w, 22.0),
-                egui::Button::new(RichText::new(mute_label).size(11.5).color(mute_fg))
-                    .fill(mute_bg)
-                    .stroke(Stroke::new(1.0_f32, mute_border))
-                    .corner_radius(CornerRadius::same(5)),
-            )
-            .on_hover_text(mute_tooltip);
-        if mute_btn.clicked() {
-            *muted = !*muted;
-            mute_toggled = true;
-        }
-    });
-
-    (volume_changed, mute_toggled)
-}
-
-/// Reusable precision dark-studio horizontal slider with optional unity notch.
-pub fn studio_slider(
-    ui: &mut Ui,
+    anim: &mut AnimEngine,
     id: Id,
     width: f32,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     unity_mark: Option<f32>,
     accent: Color32,
+    active_tint: bool,
 ) -> Response {
-    let height = 22.0;
+    let height = 18.0;
     let (rect, mut response) = ui
         .push_id(id, |ui| {
-            ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag())
+            ui.allocate_exact_size(vec2(width.max(48.0), height), Sense::click_and_drag())
         })
         .inner;
 
@@ -299,19 +216,19 @@ pub fn studio_slider(
     let track_right = (rect.right() - pad_x).max(track_left + 1.0);
     let track_w = track_right - track_left;
 
-    if (response.dragged() || response.clicked()) && !response.double_clicked() {
-        if let Some(pointer_pos) = response.interact_pointer_pos() {
-            let t = ((pointer_pos.x - track_left) / track_w).clamp(0.0, 1.0);
-            let new_val = min + t * span;
-            // Gentle magnetic snap near unity (1.0) when dragging
+    let interacting = response.dragged() || response.clicked();
+    if interacting && !response.double_clicked() {
+        if let Some(ptr) = response.interact_pointer_pos() {
+            let t = ((ptr.x - track_left) / track_w).clamp(0.0, 1.0);
+            let raw = min + t * span;
             let snapped = if let Some(u) = unity_mark {
-                if (new_val - u).abs() < span * 0.015 {
+                if (raw - u).abs() < span * 0.015 {
                     u
                 } else {
-                    new_val
+                    raw
                 }
             } else {
-                new_val
+                raw
             };
             if (*value - snapped).abs() > 0.0005 {
                 *value = snapped;
@@ -320,147 +237,381 @@ pub fn studio_slider(
         }
     }
 
+    if response.double_clicked() {
+        if let Some(u) = unity_mark {
+            *value = u;
+            response.mark_changed();
+        }
+    }
+
+    // Track visual position: immediate 1:1 while dragging, silky exponential glide on double-click/programmatic change
+    let visual_val = if response.dragged() {
+        anim.reset_smooth(id.with("val"), *value, 22.0);
+        *value
+    } else {
+        anim.smooth(id.with("val"), *value, 22.0)
+    };
+
+    let hover = anim.smooth(
+        id.with("hov"),
+        if response.hovered() || response.dragged() {
+            1.0
+        } else {
+            0.0
+        },
+        20.0,
+    );
+
     if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
+        let p = ui.painter();
         let cy = rect.center().y;
-        let track_h = 4.5;
+        let track_h = 4.0;
         let track_rect = Rect::from_min_max(
             pos2(track_left, cy - track_h * 0.5),
             pos2(track_right, cy + track_h * 0.5),
         );
 
-        // Background track (crisp recessed rail against dark card surface)
-        painter.rect(
-            track_rect,
-            CornerRadius::same(3),
-            palette::BG_SURFACE,
-            Stroke::new(1.0_f32, palette::BORDER_SUBTLE),
-            StrokeKind::Inside,
-        );
+        // Recessed sleek 4px track
+        p.rect_filled(track_rect, CornerRadius::same(2), Color32::from_rgb(30, 34, 46));
 
-        // Optional unity-gain notch (e.g. 100%)
+        // Quiet unity notch at 100%
         if let Some(u) = unity_mark {
             let ut = ((u - min) / span).clamp(0.0, 1.0);
             let ux = track_left + ut * track_w;
-            painter.line_segment(
-                [pos2(ux, cy - 6.5), pos2(ux, cy + 6.5)],
-                Stroke::new(1.0_f32, palette::BORDER_STRONG),
+            p.line_segment(
+                [pos2(ux, cy - 5.0), pos2(ux, cy + 5.0)],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 32)),
             );
         }
 
-        // Filled active track
-        let t = ((*value - min) / span).clamp(0.0, 1.0);
+        let t = ((visual_val - min) / span).clamp(0.0, 1.0);
         let knob_x = track_left + t * track_w;
+        let fill_col = if active_tint {
+            accent
+        } else {
+            Color32::from_rgb(76, 84, 102)
+        };
+
         if knob_x > track_left + 1.0 {
             let fill_rect = Rect::from_min_max(
                 pos2(track_left, cy - track_h * 0.5),
                 pos2(knob_x, cy + track_h * 0.5),
             );
-            painter.rect_filled(fill_rect, CornerRadius::same(3), accent);
+            // Soft ambient glow under active fill
+            if active_tint && hover > 0.02 {
+                p.rect_filled(
+                    fill_rect.expand2(vec2(0.0, 1.5)),
+                    CornerRadius::same(3),
+                    Color32::from_rgba_unmultiplied(
+                        fill_col.r(),
+                        fill_col.g(),
+                        fill_col.b(),
+                        (hover * 52.0).round() as u8,
+                    ),
+                );
+            }
+            p.rect_filled(fill_rect, CornerRadius::same(2), fill_col);
         }
 
-        // Thumb knob
-        let hovered = response.hovered() || response.dragged();
-        let knob_r = if hovered { 6.5 } else { 5.5 };
-        if hovered {
-            painter.circle_filled(
-                pos2(knob_x, cy),
-                knob_r + 3.0,
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 45),
+        // Thumb expands smoothly from 4.6px -> 6.6px on hover/drag
+        let knob_r = 4.6 + hover * 2.0;
+        let knob_center = pos2(knob_x, cy);
+        if hover > 0.02 {
+            p.circle_filled(
+                knob_center,
+                knob_r + 3.5 * hover,
+                Color32::from_rgba_unmultiplied(
+                    fill_col.r(),
+                    fill_col.g(),
+                    fill_col.b(),
+                    (hover * 44.0).round() as u8,
+                ),
             );
         }
-        painter.circle_filled(pos2(knob_x, cy), knob_r, Color32::from_rgb(241, 245, 249));
-        painter.circle_stroke(pos2(knob_x, cy), knob_r, Stroke::new(1.5_f32, accent));
+        p.circle_filled(
+            knob_center,
+            knob_r,
+            if active_tint {
+                Color32::from_rgb(245, 247, 250)
+            } else {
+                Color32::from_rgb(168, 176, 192)
+            },
+        );
     }
 
     response
 }
 
-/// Compact rounded semantic badge pill.
-pub fn status_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, border: Color32) {
-    egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).color(fg));
-        });
-}
-
-/// Thin smooth progress bar with rounded ends.
-pub fn progress_bar(ui: &mut Ui, fraction: f32, color: Color32) {
-    let w = ui.available_width().max(40.0);
-    let h = 5.0;
+/// Ultra-thin sleek liquid continuous VU bar (no chunky segmented blocks!)
+/// with smooth blue->emerald->amber gradient fill + tiny floating peak dot.
+pub fn liquid_vu_bar(ui: &mut Ui, state: &LiquidVuState, enabled: bool, muted: bool, accent: Color32) {
+    let w = ui.available_width().max(48.0);
+    let h = 4.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(31, 39, 54));
-    let frac = fraction.clamp(0.0, 1.0);
-    if frac > 0.002 {
-        let fill = Rect::from_min_size(rect.min, vec2((rect.width() * frac).max(4.0), h));
-        painter.rect_filled(fill, CornerRadius::same(3), color);
-    }
-}
 
-/// Painted status dot with optional soft outer glow halo.
-pub fn status_dot(ui: &mut Ui, color: Color32, glow: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-    if !ui.is_rect_visible(rect) {
+    let p = ui.painter();
+    let track_col = if muted {
+        Color32::from_rgb(44, 28, 34)
+    } else if enabled {
+        palette::VU_TRACK
+    } else {
+        Color32::from_rgb(22, 25, 34)
+    };
+    p.rect_filled(rect, CornerRadius::same(2), track_col);
+
+    if !enabled || muted {
         return;
     }
-    let c = rect.center();
-    let painter = ui.painter();
-    if glow {
-        painter.circle_filled(
-            c,
-            5.0,
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 58),
-        );
+
+    let lvl = state.level.clamp(0.0, 1.0);
+    if lvl > 0.004 {
+        let fill_w = (rect.width() * lvl).max(4.0);
+        let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
+        let fill_col = if lvl > 0.88 {
+            palette::ACCENT_CORAL
+        } else if lvl > 0.72 {
+            lerp_color(accent, palette::ACCENT_AMBER, (lvl - 0.72) / 0.16)
+        } else {
+            accent
+        };
+        p.rect_filled(fill_rect, CornerRadius::same(2), fill_col);
     }
-    painter.circle_filled(c, 3.0, color);
+
+    // Tiny floating peak dot
+    let peak = state.peak.clamp(0.0, 1.0);
+    if peak > 0.025 {
+        let px = rect.left() + (rect.width() - 3.0) * peak + 1.5;
+        let peak_col = if peak > 0.88 {
+            palette::ACCENT_CORAL
+        } else if peak > 0.72 {
+            palette::ACCENT_AMBER
+        } else {
+            Color32::from_rgb(226, 234, 248)
+        };
+        p.circle_filled(pos2(px, rect.center().y), 2.1, peak_col);
+    }
 }
 
-// ---------------------------------------------------------------------------
-// Crisp Custom Vector Icons (painted via egui::Painter — zero emoji tofu!)
-// ---------------------------------------------------------------------------
-
-/// LanBridge dual-node wave emblem in the top header.
-pub fn draw_brand_logo(ui: &mut Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+/// Thin animated progress bar for file transfers.
+pub fn smooth_progress_bar(ui: &mut Ui, anim: &mut AnimEngine, id: Id, fraction: f32, color: Color32) {
+    let w = ui.available_width().max(40.0);
+    let h = 3.5;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let smooth_frac = anim.smooth(id, fraction.clamp(0.0, 1.0), 14.0);
     if !ui.is_rect_visible(rect) {
         return;
     }
     let p = ui.painter();
-    p.rect(
-        rect,
-        CornerRadius::same(6),
-        palette::TINT_SKY_BG,
-        Stroke::new(1.0_f32, palette::TINT_SKY_BORDER),
-        StrokeKind::Inside,
-    );
-
-    let c = rect.center();
-    let r = size * 0.13;
-    let left_node = pos2(c.x - size * 0.22, c.y);
-    let right_node = pos2(c.x + size * 0.22, c.y);
-
-    // Bridge arcs
-    p.line_segment(
-        [pos2(left_node.x + r, c.y - 2.5), pos2(right_node.x - r, c.y - 2.5)],
-        Stroke::new(1.5_f32, palette::ACCENT_SKY),
-    );
-    p.line_segment(
-        [pos2(left_node.x + r, c.y + 2.5), pos2(right_node.x - r, c.y + 2.5)],
-        Stroke::new(1.5_f32, palette::ACCENT_EMERALD),
-    );
-    p.circle_filled(left_node, r, palette::ACCENT_SKY);
-    p.circle_filled(right_node, r, palette::ACCENT_EMERALD);
+    p.rect_filled(rect, CornerRadius::same(2), palette::VU_TRACK);
+    if smooth_frac > 0.004 {
+        let fill = Rect::from_min_size(rect.min, vec2((rect.width() * smooth_frac).max(4.0), h));
+        p.rect_filled(fill, CornerRadius::same(2), color);
+    }
 }
 
-/// Speaker + outgoing waves icon (Send System Audio).
+/// Breathing status dot with calm animated pulse halo when `breathing` is true.
+pub fn breathing_dot(ui: &mut Ui, color: Color32, breathing: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter();
+    let c = rect.center();
+    if breathing {
+        let t = ui.ctx().input(|i| i.time) as f32;
+        let wave = (t * 2.4).sin() * 0.5 + 0.5; // 0..1 gentle breathing
+        let halo_r = 4.2 + wave * 2.2;
+        let alpha = (28.0 + (1.0 - wave) * 44.0).round() as u8;
+        p.circle_filled(
+            c,
+            halo_r,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+        );
+    }
+    p.circle_filled(c, 3.3, color);
+}
+
+/// Minimalist mute/unmute icon button with painted speaker + diagonal slash when muted.
+pub fn mute_icon_button(
+    ui: &mut Ui,
+    anim: &mut AnimEngine,
+    id: Id,
+    muted: &mut bool,
+    tooltip: &str,
+) -> bool {
+    let (rect, resp) = ui
+        .push_id(id, |ui| ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click()))
+        .inner;
+    let hov = anim.smooth(
+        id.with("hov"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        18.0,
+    );
+    let toggled = resp.clicked();
+    if toggled {
+        *muted = !*muted;
+    }
+    resp.on_hover_text(tooltip);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let bg = if *muted {
+            palette::ACCENT_CORAL_SOFT
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, (hov * 18.0).round() as u8)
+        };
+        let border = if *muted {
+            palette::ACCENT_CORAL_BORDER
+        } else if hov > 0.05 {
+            palette::HAIRLINE
+        } else {
+            Color32::TRANSPARENT
+        };
+        p.rect(
+            rect,
+            CornerRadius::same(6),
+            bg,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+
+        let icon_col = if *muted {
+            palette::ACCENT_CORAL
+        } else {
+            lerp_color(palette::TEXT_MUTED, palette::TEXT_PRIMARY, hov)
+        };
+        let c = rect.center();
+        let s = 12.0;
+        let o = pos2(c.x - s * 0.5, c.y - s * 0.5);
+
+        // Mini speaker cone
+        p.rect_filled(
+            Rect::from_min_max(
+                pos2(o.x + s * 0.10, o.y + s * 0.36),
+                pos2(o.x + s * 0.30, o.y + s * 0.64),
+            ),
+            CornerRadius::same(1),
+            icon_col,
+        );
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                pos2(o.x + s * 0.28, o.y + s * 0.36),
+                pos2(o.x + s * 0.56, o.y + s * 0.16),
+                pos2(o.x + s * 0.56, o.y + s * 0.84),
+                pos2(o.x + s * 0.28, o.y + s * 0.64),
+            ],
+            icon_col,
+            Stroke::NONE,
+        ));
+
+        let st = Stroke::new(1.4_f32, icon_col);
+        if *muted {
+            // Crisp diagonal mute cross
+            p.line_segment(
+                [pos2(o.x + s * 0.66, o.y + s * 0.32), pos2(o.x + s * 0.94, o.y + s * 0.68)],
+                st,
+            );
+            p.line_segment(
+                [pos2(o.x + s * 0.94, o.y + s * 0.32), pos2(o.x + s * 0.66, o.y + s * 0.68)],
+                st,
+            );
+        } else {
+            // Subtle sound wave
+            p.line_segment(
+                [pos2(o.x + s * 0.72, o.y + s * 0.34), pos2(o.x + s * 0.82, o.y + s * 0.50)],
+                st,
+            );
+            p.line_segment(
+                [pos2(o.x + s * 0.82, o.y + s * 0.50), pos2(o.x + s * 0.72, o.y + s * 0.66)],
+                st,
+            );
+        }
+    }
+
+    toggled
+}
+
+/// Minimalist rotating circular refresh icon button.
+pub fn refresh_icon_button(
+    ui: &mut Ui,
+    anim: &mut AnimEngine,
+    id: Id,
+    spin_turns: &mut f32,
+    tooltip: &str,
+) -> bool {
+    let (rect, resp) = ui
+        .push_id(id, |ui| ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click()))
+        .inner;
+    let hov = anim.smooth(
+        id.with("hov"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        18.0,
+    );
+    let clicked = resp.clicked();
+    if clicked {
+        *spin_turns += 1.0;
+    }
+    let angle = anim.smooth(id.with("spin"), *spin_turns * 2.0 * PI, 10.0);
+    resp.on_hover_text(tooltip);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(8),
+            lerp_color(palette::BG_ELEVATED, palette::BG_CONTROL_HOVER, hov),
+            Stroke::new(1.0_f32, lerp_color(palette::HAIRLINE, palette::HAIRLINE_STRONG, hov)),
+            StrokeKind::Inside,
+        );
+
+        let col = lerp_color(palette::TEXT_SECONDARY, palette::TEXT_PRIMARY, hov);
+        let c = rect.center();
+        let r = 5.4;
+        let pts: Vec<Pos2> = (0..=14)
+            .map(|i| {
+                let a = angle - 0.55 + (i as f32 / 14.0) * (1.65 * PI);
+                pos2(c.x + a.cos() * r, c.y + a.sin() * r)
+            })
+            .collect();
+        if let Some(&tip) = pts.last() {
+            let tip_a = angle - 0.55 + 1.65 * PI;
+            let tang = vec2(-tip_a.sin(), tip_a.cos());
+            let rad = vec2(tip_a.cos(), tip_a.sin());
+            p.line_segment([tip, tip - tang * 3.0 + rad * 1.5], Stroke::new(1.4_f32, col));
+            p.line_segment([tip, tip - tang * 3.0 - rad * 2.2], Stroke::new(1.4_f32, col));
+        }
+        p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, col)));
+    }
+
+    clicked
+}
+
+/// Clean painted chevron rotating smoothly between down (`open=0.0`) and up (`open=1.0`).
+pub fn draw_chevron(ui: &mut Ui, open_t: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let c = rect.center();
+    let dy = 2.0 * (1.0 - 2.0 * open_t.clamp(0.0, 1.0));
+    let s = Stroke::new(1.4_f32, color);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            pos2(c.x - 3.5, c.y - dy * 0.5),
+            pos2(c.x, c.y + dy),
+            pos2(c.x + 3.5, c.y - dy * 0.5),
+        ],
+        s,
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Crisp Minimalist Painted Vector Icons (zero emoji tofu!)
+// ---------------------------------------------------------------------------
+
 pub fn draw_speaker_icon(ui: &mut Ui, color: Color32, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -469,46 +620,139 @@ pub fn draw_speaker_icon(ui: &mut Ui, color: Color32, size: f32) {
     let p = ui.painter();
     let s = size;
     let o = rect.min;
-    let stroke = Stroke::new(1.5_f32, color);
+    let stroke = Stroke::new(1.4_f32, color);
 
-    // Speaker body + cone
-    let body = Rect::from_min_max(
-        pos2(o.x + s * 0.14, o.y + s * 0.36),
-        pos2(o.x + s * 0.34, o.y + s * 0.64),
+    p.rect_filled(
+        Rect::from_min_max(
+            pos2(o.x + s * 0.14, o.y + s * 0.37),
+            pos2(o.x + s * 0.33, o.y + s * 0.63),
+        ),
+        CornerRadius::same(1),
+        color,
     );
-    p.rect_filled(body, CornerRadius::same(1), color);
     p.add(egui::Shape::convex_polygon(
         vec![
-            pos2(o.x + s * 0.32, o.y + s * 0.36),
-            pos2(o.x + s * 0.56, o.y + s * 0.18),
-            pos2(o.x + s * 0.56, o.y + s * 0.82),
-            pos2(o.x + s * 0.32, o.y + s * 0.64),
+            pos2(o.x + s * 0.31, o.y + s * 0.37),
+            pos2(o.x + s * 0.55, o.y + s * 0.19),
+            pos2(o.x + s * 0.55, o.y + s * 0.81),
+            pos2(o.x + s * 0.31, o.y + s * 0.63),
         ],
         color,
         Stroke::NONE,
     ));
-
-    // Sound waves
     p.line_segment(
-        [pos2(o.x + s * 0.68, o.y + s * 0.36), pos2(o.x + s * 0.74, o.y + s * 0.50)],
+        [pos2(o.x + s * 0.69, o.y + s * 0.36), pos2(o.x + s * 0.76, o.y + s * 0.50)],
         stroke,
     );
     p.line_segment(
-        [pos2(o.x + s * 0.74, o.y + s * 0.50), pos2(o.x + s * 0.68, o.y + s * 0.64)],
+        [pos2(o.x + s * 0.76, o.y + s * 0.50), pos2(o.x + s * 0.69, o.y + s * 0.64)],
         stroke,
     );
     p.line_segment(
-        [pos2(o.x + s * 0.80, o.y + s * 0.25), pos2(o.x + s * 0.88, o.y + s * 0.50)],
+        [pos2(o.x + s * 0.81, o.y + s * 0.25), pos2(o.x + s * 0.89, o.y + s * 0.50)],
         stroke,
     );
     p.line_segment(
-        [pos2(o.x + s * 0.88, o.y + s * 0.50), pos2(o.x + s * 0.80, o.y + s * 0.75)],
+        [pos2(o.x + s * 0.89, o.y + s * 0.50), pos2(o.x + s * 0.81, o.y + s * 0.75)],
         stroke,
     );
 }
 
-/// Studio headphones icon (Receive Remote System Audio).
 pub fn draw_headphones_icon(ui: &mut Ui, color: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter();
+    let s = size;
+    let o = rect.min;
+    let pts: Vec<Pos2> = (0..=10)
+        .map(|i| {
+            let a = PI + (i as f32 / 10.0) * PI;
+            pos2(o.x + s * 0.50 + a.cos() * s * 0.34, o.y + s * 0.54 + a.sin() * s * 0.34)
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, color)));
+    p.rect_filled(
+        Rect::from_min_max(
+            pos2(o.x + s * 0.13, o.y + s * 0.50),
+            pos2(o.x + s * 0.28, o.y + s * 0.81),
+        ),
+        CornerRadius::same(3),
+        color,
+    );
+    p.rect_filled(
+        Rect::from_min_max(
+            pos2(o.x + s * 0.72, o.y + s * 0.50),
+            pos2(o.x + s * 0.87, o.y + s * 0.81),
+        ),
+        CornerRadius::same(3),
+        color,
+    );
+}
+
+pub fn draw_mic_icon(ui: &mut Ui, color: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter();
+    let s = size;
+    let o = rect.min;
+    let stroke = Stroke::new(1.4_f32, color);
+
+    p.rect_filled(
+        Rect::from_min_max(
+            pos2(o.x + s * 0.36, o.y + s * 0.14),
+            pos2(o.x + s * 0.64, o.y + s * 0.55),
+        ),
+        CornerRadius::same(5),
+        color,
+    );
+    let cradle: Vec<Pos2> = (0..=8)
+        .map(|i| {
+            let a = (i as f32 / 8.0) * PI;
+            pos2(o.x + s * 0.50 + a.cos() * s * 0.25, o.y + s * 0.45 + a.sin() * s * 0.24)
+        })
+        .collect();
+    p.add(egui::Shape::line(cradle, stroke));
+    p.line_segment(
+        [pos2(o.x + s * 0.50, o.y + s * 0.69), pos2(o.x + s * 0.50, o.y + s * 0.86)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(o.x + s * 0.33, o.y + s * 0.86), pos2(o.x + s * 0.67, o.y + s * 0.86)],
+        stroke,
+    );
+}
+
+pub fn draw_virtual_mic_icon(ui: &mut Ui, color: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter();
+    let s = size;
+    let o = rect.min;
+    let stroke = Stroke::new(1.4_f32, color);
+
+    p.circle_stroke(pos2(o.x + s * 0.25, o.y + s * 0.50), s * 0.15, stroke);
+    p.circle_filled(pos2(o.x + s * 0.75, o.y + s * 0.50), s * 0.15, color);
+    p.line_segment(
+        [pos2(o.x + s * 0.40, o.y + s * 0.50), pos2(o.x + s * 0.59, o.y + s * 0.50)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(o.x + s * 0.50, o.y + s * 0.37), pos2(o.x + s * 0.60, o.y + s * 0.50)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(o.x + s * 0.50, o.y + s * 0.63), pos2(o.x + s * 0.60, o.y + s * 0.50)],
+        stroke,
+    );
+}
+
+pub fn draw_drop_icon(ui: &mut Ui, color: Color32, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
@@ -518,140 +762,31 @@ pub fn draw_headphones_icon(ui: &mut Ui, color: Color32, size: f32) {
     let o = rect.min;
     let stroke = Stroke::new(1.6_f32, color);
 
-    // Headband arch using smooth polyline
-    let pts: Vec<Pos2> = (0..=10)
-        .map(|i| {
-            let angle = std::f32::consts::PI + (i as f32 / 10.0) * std::f32::consts::PI;
-            pos2(
-                o.x + s * 0.50 + angle.cos() * (s * 0.34),
-                o.y + s * 0.54 + angle.sin() * (s * 0.34),
-            )
-        })
-        .collect();
-    p.add(egui::Shape::line(pts, stroke));
-
-    // Left & right earcups
-    let left_cup = Rect::from_min_max(
-        pos2(o.x + s * 0.12, o.y + s * 0.50),
-        pos2(o.x + s * 0.28, o.y + s * 0.82),
-    );
-    let right_cup = Rect::from_min_max(
-        pos2(o.x + s * 0.72, o.y + s * 0.50),
-        pos2(o.x + s * 0.88, o.y + s * 0.82),
-    );
-    p.rect_filled(left_cup, CornerRadius::same(3), color);
-    p.rect_filled(right_cup, CornerRadius::same(3), color);
-}
-
-/// Studio capsule microphone icon (Send Local Mic).
-pub fn draw_mic_icon(ui: &mut Ui, color: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let p = ui.painter();
-    let s = size;
-    let o = rect.min;
-    let stroke = Stroke::new(1.5_f32, color);
-
-    // Capsule
-    let capsule = Rect::from_min_max(
-        pos2(o.x + s * 0.36, o.y + s * 0.14),
-        pos2(o.x + s * 0.64, o.y + s * 0.56),
-    );
-    p.rect_filled(capsule, CornerRadius::same(5), color);
-
-    // U-cradle arc
-    let cradle: Vec<Pos2> = (0..=8)
-        .map(|i| {
-            let angle = (i as f32 / 8.0) * std::f32::consts::PI;
-            pos2(
-                o.x + s * 0.50 + angle.cos() * (s * 0.25),
-                o.y + s * 0.46 + angle.sin() * (s * 0.24),
-            )
-        })
-        .collect();
-    p.add(egui::Shape::line(cradle, stroke));
-
-    // Stem + base
-    p.line_segment(
-        [pos2(o.x + s * 0.50, o.y + s * 0.70), pos2(o.x + s * 0.50, o.y + s * 0.86)],
-        stroke,
-    );
-    p.line_segment(
-        [pos2(o.x + s * 0.32, o.y + s * 0.86), pos2(o.x + s * 0.68, o.y + s * 0.86)],
-        stroke,
-    );
-}
-
-/// Virtual cable / remote mic output icon (Receive Remote Mic).
-pub fn draw_virtual_mic_icon(ui: &mut Ui, color: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let p = ui.painter();
-    let s = size;
-    let o = rect.min;
-    let stroke = Stroke::new(1.5_f32, color);
-
-    // Audio jack / virtual routing nodes
-    p.circle_stroke(pos2(o.x + s * 0.26, o.y + s * 0.50), s * 0.16, stroke);
-    p.circle_filled(pos2(o.x + s * 0.74, o.y + s * 0.50), s * 0.16, color);
-    p.line_segment(
-        [pos2(o.x + s * 0.42, o.y + s * 0.50), pos2(o.x + s * 0.58, o.y + s * 0.50)],
-        stroke,
-    );
-    // Arrowhead pointing into output node
-    p.line_segment(
-        [pos2(o.x + s * 0.50, o.y + s * 0.36), pos2(o.x + s * 0.60, o.y + s * 0.50)],
-        stroke,
-    );
-    p.line_segment(
-        [pos2(o.x + s * 0.50, o.y + s * 0.64), pos2(o.x + s * 0.60, o.y + s * 0.50)],
-        stroke,
-    );
-}
-
-/// Dropzone tray + upward arrow icon.
-pub fn draw_drop_icon(ui: &mut Ui, color: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let p = ui.painter();
-    let s = size;
-    let o = rect.min;
-    let stroke = Stroke::new(1.7_f32, color);
-
-    // Tray bottom
     p.add(egui::Shape::line(
         vec![
-            pos2(o.x + s * 0.16, o.y + s * 0.62),
-            pos2(o.x + s * 0.16, o.y + s * 0.84),
-            pos2(o.x + s * 0.84, o.y + s * 0.84),
-            pos2(o.x + s * 0.84, o.y + s * 0.62),
+            pos2(o.x + s * 0.18, o.y + s * 0.64),
+            pos2(o.x + s * 0.18, o.y + s * 0.84),
+            pos2(o.x + s * 0.82, o.y + s * 0.84),
+            pos2(o.x + s * 0.82, o.y + s * 0.64),
         ],
         stroke,
     ));
-
-    // Upward arrow shaft + head
     p.line_segment(
-        [pos2(o.x + s * 0.50, o.y + s * 0.66), pos2(o.x + s * 0.50, o.y + s * 0.20)],
+        [pos2(o.x + s * 0.50, o.y + s * 0.65), pos2(o.x + s * 0.50, o.y + s * 0.20)],
         stroke,
     );
     p.line_segment(
-        [pos2(o.x + s * 0.30, o.y + s * 0.38), pos2(o.x + s * 0.50, o.y + s * 0.18)],
+        [pos2(o.x + s * 0.32, o.y + s * 0.37), pos2(o.x + s * 0.50, o.y + s * 0.19)],
         stroke,
     );
     p.line_segment(
-        [pos2(o.x + s * 0.70, o.y + s * 0.38), pos2(o.x + s * 0.50, o.y + s * 0.18)],
+        [pos2(o.x + s * 0.68, o.y + s * 0.37), pos2(o.x + s * 0.50, o.y + s * 0.19)],
         stroke,
     );
 }
 
 // ---------------------------------------------------------------------------
-// Formatting & String Helpers
+// Formatting & Safe Bounded Preview Helpers
 // ---------------------------------------------------------------------------
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -693,7 +828,7 @@ pub fn format_kbps(kbps: f32) -> String {
     }
 }
 
-/// Truncates a string cleanly by Unicode scalar count so Chinese text never breaks UTF-8 boundaries.
+/// Truncates a string cleanly by Unicode scalar count (UTF-8 safe for Chinese).
 pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
@@ -717,7 +852,6 @@ pub fn sanitize_preview(text: &str, max_chars: usize) -> String {
     let mut truncated = false;
 
     for ch in text.chars() {
-        // Strip Unicode Bidi override/isolate spoofing chars and DEL
         if matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{007F}') {
             continue;
         }
@@ -757,7 +891,7 @@ pub fn truncate_path(path: &str, max_chars: usize) -> String {
     format!("{head}…{tail}")
 }
 
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |u: u8, v: u8| -> u8 { (u as f32 + (v as f32 - u as f32) * t).round() as u8 };
     Color32::from_rgba_unmultiplied(
@@ -809,17 +943,5 @@ mod tests {
         assert!(!clean.contains('\r'));
         assert!(!clean.contains('\n'));
         assert_eq!(clean, "invoicefdp.exe  next");
-    }
-
-    #[test]
-    fn vu_meter_tracks_peak_and_decays() {
-        let mut vu = VuMeterState::default();
-        vu.update(0.8, true);
-        assert!(vu.smooth_level > 0.5);
-        assert!(vu.peak_level >= vu.smooth_level);
-        for _ in 0..40 {
-            vu.update(0.0, true);
-        }
-        assert!(vu.smooth_level < 0.05);
     }
 }

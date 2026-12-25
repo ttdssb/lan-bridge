@@ -161,6 +161,7 @@ fn run_mic_worker(
             }
             Err(MicExit::Fatal(msg)) => {
                 atomics.set_level(0.0);
+                atomics.set_device_name(None);
                 atomics.set_error(Some(msg));
                 sleep_interruptible(&stop_flag, Duration::from_millis(800));
             }
@@ -221,8 +222,9 @@ fn run_mic_session(
     }
 
     atomics.set_error(None);
+    atomics.set_device_name(Some(device_name.clone()));
     atomics.set_status(Some(
-        fallback_note.unwrap_or_else(|| format!("采集中: {device_name}")),
+        fallback_note.unwrap_or_else(|| format!("共享采集中: {device_name}")),
     ));
 
     let mut accumulator: Vec<i16> = Vec::with_capacity(PACKET_SAMPLES_MONO * 4);

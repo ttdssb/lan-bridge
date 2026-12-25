@@ -5,63 +5,57 @@ use egui::{
     Style, TextStyle, Visuals,
 };
 
-/// Refined dark audio-studio palette for LanBridge.
+/// Minimalist matte-obsidian palette inspired by Apple / Linear / Raycast.
 pub mod palette {
     use egui::Color32;
 
-    // Backgrounds & surfaces
-    pub const BG_APP: Color32 = Color32::from_rgb(17, 21, 28); // #11151C
-    pub const BG_TOPBAR: Color32 = Color32::from_rgb(21, 26, 36); // #151A24
-    pub const BG_CARD: Color32 = Color32::from_rgb(26, 32, 44); // #1A202C
-    pub const BG_CARD_ACTIVE: Color32 = Color32::from_rgb(29, 37, 52); // #1D2534
-    pub const BG_SURFACE: Color32 = Color32::from_rgb(19, 24, 34); // #131822
-    pub const BG_BUTTON: Color32 = Color32::from_rgb(34, 42, 58); // #222A3A
-    pub const BG_BUTTON_HOVER: Color32 = Color32::from_rgb(45, 56, 77); // #2D384D
-    pub const BG_BUTTON_ACTIVE: Color32 = Color32::from_rgb(54, 67, 92); // #36435C
+    const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+        Color32::from_rgba_premultiplied(
+            ((r as u16 * a as u16 + 127) / 255) as u8,
+            ((g as u16 * a as u16 + 127) / 255) as u8,
+            ((b as u16 * a as u16 + 127) / 255) as u8,
+            a,
+        )
+    }
 
-    // Borders
-    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(42, 51, 68); // #2A3344
-    pub const BORDER_STRONG: Color32 = Color32::from_rgb(62, 76, 102); // #3E4C66
+    // Matte obsidian surfaces
+    pub const BG_CANVAS: Color32 = Color32::from_rgb(11, 12, 16); // #0B0C10
+    pub const BG_ELEVATED: Color32 = Color32::from_rgb(19, 21, 27); // #13151B
+    pub const BG_SUBTLE_BAR: Color32 = Color32::from_rgb(16, 18, 24); // #101218
+    pub const BG_CONTROL: Color32 = Color32::from_rgb(26, 29, 38); // #1A1D26
+    pub const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(34, 38, 50); // #222632
+    pub const BG_CONTROL_ACTIVE: Color32 = Color32::from_rgb(42, 47, 62); // #2A2F3E
+    pub const BG_PILL_ACTIVE: Color32 = Color32::from_rgb(31, 36, 48); // #1F2430
+    pub const BG_INPUT: Color32 = Color32::from_rgb(14, 16, 22); // #0E1016
 
-    // Text hierarchy
-    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 242, 247); // #EEF2F7
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(154, 168, 191); // #9AA8BF
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(106, 121, 148); // #6A7994
+    // Razor-thin hairline borders
+    pub const HAIRLINE: Color32 = rgba(255, 255, 255, 16); // ~0.06
+    pub const HAIRLINE_DIVIDER: Color32 = rgba(255, 255, 255, 13);
+    pub const HAIRLINE_STRONG: Color32 = rgba(255, 255, 255, 28);
 
-    // Semantic accents
-    pub const ACCENT_SKY: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8
-    pub const ACCENT_CYAN: Color32 = Color32::from_rgb(34, 211, 238); // #22D3EE
+    // Crisp monochrome text hierarchy
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(243, 244, 246); // #F3F4F6
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(139, 147, 163); // #8B93A3
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(92, 99, 115); // #5C6373
+
+    // Restrained semantic accents (ONE primary studio blue + calm emerald for live/ready dots)
+    pub const ACCENT_BLUE: Color32 = Color32::from_rgb(79, 140, 255); // #4F8CFF
+    pub const ACCENT_BLUE_SOFT: Color32 = rgba(79, 140, 255, 28);
+    pub const ACCENT_BLUE_BORDER: Color32 = rgba(79, 140, 255, 92);
+
     pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(52, 211, 153); // #34D399
-    pub const ACCENT_VIOLET: Color32 = Color32::from_rgb(167, 139, 250); // #A78BFA
-    pub const ACCENT_AMBER: Color32 = Color32::from_rgb(251, 191, 36); // #FBBF24
+    pub const ACCENT_EMERALD_SOFT: Color32 = rgba(52, 211, 153, 24);
+    pub const ACCENT_EMERALD_BORDER: Color32 = rgba(52, 211, 153, 82);
+
+    pub const ACCENT_AMBER: Color32 = Color32::from_rgb(234, 179, 8); // #EAB308
     pub const ACCENT_CORAL: Color32 = Color32::from_rgb(248, 113, 113); // #F87171
+    pub const ACCENT_CORAL_SOFT: Color32 = rgba(248, 113, 113, 26);
+    pub const ACCENT_CORAL_BORDER: Color32 = rgba(248, 113, 113, 88);
 
-    // Translucent tints for badges and states
-    pub const TINT_SKY_BG: Color32 = Color32::from_rgba_premultiplied(16, 46, 66, 255);
-    pub const TINT_SKY_BORDER: Color32 = Color32::from_rgb(41, 116, 158);
-
-    pub const TINT_EMERALD_BG: Color32 = Color32::from_rgba_premultiplied(16, 52, 44, 255);
-    pub const TINT_EMERALD_BORDER: Color32 = Color32::from_rgb(38, 128, 98);
-
-    pub const TINT_VIOLET_BG: Color32 = Color32::from_rgba_premultiplied(40, 32, 66, 255);
-    pub const TINT_VIOLET_BORDER: Color32 = Color32::from_rgb(107, 86, 173);
-
-    pub const TINT_AMBER_BG: Color32 = Color32::from_rgba_premultiplied(56, 44, 18, 255);
-    pub const TINT_AMBER_BORDER: Color32 = Color32::from_rgb(158, 118, 30);
-
-    pub const TINT_CORAL_BG: Color32 = Color32::from_rgba_premultiplied(64, 26, 30, 255);
-    pub const TINT_CORAL_BORDER: Color32 = Color32::from_rgb(166, 62, 68);
-
-    // VU meter specific
-    pub const VU_OFF: Color32 = Color32::from_rgb(46, 58, 80);
-    pub const VU_OFF_DISABLED: Color32 = Color32::from_rgb(35, 44, 62);
-    pub const VU_OFF_MUTED: Color32 = Color32::from_rgb(58, 36, 44);
-    pub const VU_GREEN: Color32 = Color32::from_rgb(46, 213, 132);
-    pub const VU_AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-    pub const VU_RED: Color32 = Color32::from_rgb(248, 113, 113);
+    // Liquid VU track
+    pub const VU_TRACK: Color32 = Color32::from_rgb(28, 32, 42);
 }
 
-/// Candidate Windows Chinese UI font paths ordered by visual sharpness.
 const WINDOWS_CJK_FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\msyh.ttc",
     r"C:\Windows\Fonts\msyh.ttf",
@@ -69,22 +63,21 @@ const WINDOWS_CJK_FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\simsun.ttc",
 ];
 
-/// Windows Unicode symbol fallback font (provides crisp ✓, ⇄, ▶, etc. missing in msyh.ttc).
+/// Windows Unicode symbol fallback font (ensures ✓, ⇄, ▶, →, ← never render as tofu).
 const WINDOWS_SYMBOL_FONT_CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\seguisym.ttf"];
 
-/// Optional crisp monospace font for IP addresses, bitrates, and PowerShell commands.
 const WINDOWS_MONO_FONT_CANDIDATES: &[&str] = &[
     r"C:\Windows\Fonts\consola.ttf",
     r"C:\Windows\Fonts\lucon.ttf",
 ];
 
-/// Loads native Windows Chinese UI fonts and configures the LanBridge dark studio theme.
+/// Installs crisp Windows Chinese + symbol + monospace fonts and locks matte obsidian dark mode.
 pub fn configure_fonts_and_theme(ctx: &egui::Context) {
-    install_chinese_fonts(ctx);
-    apply_dark_studio_style(ctx);
+    install_fonts(ctx);
+    apply_obsidian_style(ctx);
 }
 
-fn install_chinese_fonts(ctx: &egui::Context) {
+fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let mut cjk_loaded = false;
     let mut mono_loaded = false;
@@ -93,7 +86,7 @@ fn install_chinese_fonts(ctx: &egui::Context) {
         if let Ok(bytes) = std::fs::read(path) {
             let font_name = "windows_cjk".to_owned();
             let mut data = FontData::from_owned(bytes);
-            data.index = 0; // Face 0 in msyh.ttc is Microsoft YaHei Regular
+            data.index = 0;
             fonts.font_data.insert(font_name.clone(), Arc::new(data));
 
             fonts
@@ -102,7 +95,6 @@ fn install_chinese_fonts(ctx: &egui::Context) {
                 .or_default()
                 .insert(0, font_name.clone());
 
-            // Also keep CJK as fallback in Monospace so Chinese paths/text inside monospace never turn into boxes.
             let mono_family = fonts.families.entry(FontFamily::Monospace).or_default();
             if mono_family.is_empty() {
                 mono_family.push(font_name);
@@ -127,7 +119,6 @@ fn install_chinese_fonts(ctx: &egui::Context) {
         }
     }
 
-    // Load Segoe UI Symbol right after CJK/Mono so glyphs like ✓, ⇄, ▶ render crisply with zero tofu.
     for path in WINDOWS_SYMBOL_FONT_CANDIDATES {
         if let Ok(bytes) = std::fs::read(path) {
             let sym_name = "windows_symbols".to_owned();
@@ -140,7 +131,8 @@ fn install_chinese_fonts(ctx: &egui::Context) {
             prop_family.insert(prop_idx, sym_name.clone());
 
             let mono_family = fonts.families.entry(FontFamily::Monospace).or_default();
-            let mono_idx = (usize::from(mono_loaded) + usize::from(cjk_loaded) + 1).min(mono_family.len());
+            let mono_idx =
+                (usize::from(mono_loaded) + usize::from(cjk_loaded) + 1).min(mono_family.len());
             mono_family.insert(mono_idx, sym_name);
             break;
         }
@@ -149,71 +141,71 @@ fn install_chinese_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn apply_dark_studio_style(ctx: &egui::Context) {
+fn apply_obsidian_style(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
-    visuals.panel_fill = palette::BG_APP;
-    visuals.window_fill = palette::BG_CARD;
-    visuals.extreme_bg_color = palette::BG_SURFACE;
-    visuals.faint_bg_color = Color32::from_rgb(22, 28, 39);
-    visuals.code_bg_color = palette::BG_SURFACE;
+    visuals.panel_fill = palette::BG_CANVAS;
+    visuals.window_fill = palette::BG_ELEVATED;
+    visuals.extreme_bg_color = palette::BG_INPUT;
+    visuals.faint_bg_color = palette::BG_SUBTLE_BAR;
+    visuals.code_bg_color = palette::BG_INPUT;
     visuals.override_text_color = Some(palette::TEXT_PRIMARY);
-    visuals.hyperlink_color = palette::ACCENT_SKY;
+    visuals.hyperlink_color = palette::ACCENT_BLUE;
     visuals.warn_fg_color = palette::ACCENT_AMBER;
     visuals.error_fg_color = palette::ACCENT_CORAL;
 
-    visuals.window_corner_radius = CornerRadius::same(10);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.window_stroke = Stroke::new(1.0_f32, palette::BORDER_STRONG);
+    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_stroke = Stroke::new(1.0_f32, palette::HAIRLINE_STRONG);
     visuals.window_shadow = Shadow {
+        offset: [0, 12],
+        blur: 32,
+        spread: 0,
+        color: Color32::from_black_alpha(150),
+    };
+    visuals.popup_shadow = Shadow {
         offset: [0, 8],
-        blur: 24,
+        blur: 20,
         spread: 0,
         color: Color32::from_black_alpha(140),
     };
-    visuals.popup_shadow = Shadow {
-        offset: [0, 6],
-        blur: 16,
-        spread: 0,
-        color: Color32::from_black_alpha(130),
-    };
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(56, 189, 248, 64);
-    visuals.selection.stroke = Stroke::new(1.0_f32, palette::ACCENT_SKY);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(79, 140, 255, 62);
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette::ACCENT_BLUE);
 
-    // Non-interactive surfaces
-    visuals.widgets.noninteractive.bg_fill = palette::BG_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = palette::BG_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette::BORDER_SUBTLE);
+    // Non-interactive
+    visuals.widgets.noninteractive.bg_fill = palette::BG_ELEVATED;
+    visuals.widgets.noninteractive.weak_bg_fill = palette::BG_INPUT;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette::HAIRLINE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette::TEXT_SECONDARY);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
-    // Inactive buttons & inputs
-    visuals.widgets.inactive.bg_fill = palette::BG_BUTTON;
-    visuals.widgets.inactive.weak_bg_fill = palette::BG_BUTTON;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette::BORDER_SUBTLE);
+    // Inactive buttons, inputs, dropdowns
+    visuals.widgets.inactive.bg_fill = palette::BG_CONTROL;
+    visuals.widgets.inactive.weak_bg_fill = palette::BG_CONTROL;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette::HAIRLINE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette::TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    // Hovered widgets
-    visuals.widgets.hovered.bg_fill = palette::BG_BUTTON_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = palette::BG_BUTTON_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette::ACCENT_SKY);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, palette::TEXT_PRIMARY);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    // Hovered
+    visuals.widgets.hovered.bg_fill = palette::BG_CONTROL_HOVER;
+    visuals.widgets.hovered.weak_bg_fill = palette::BG_CONTROL_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette::HAIRLINE_STRONG);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.1_f32, palette::TEXT_PRIMARY);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    // Active / pressed widgets
-    visuals.widgets.active.bg_fill = palette::BG_BUTTON_ACTIVE;
-    visuals.widgets.active.weak_bg_fill = palette::BG_BUTTON_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.2_f32, palette::ACCENT_SKY);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    // Active / pressed
+    visuals.widgets.active.bg_fill = palette::BG_CONTROL_ACTIVE;
+    visuals.widgets.active.weak_bg_fill = palette::BG_CONTROL_ACTIVE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette::ACCENT_BLUE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+    visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    // Open dropdowns / menus
-    visuals.widgets.open.bg_fill = palette::BG_BUTTON_HOVER;
-    visuals.widgets.open.weak_bg_fill = palette::BG_BUTTON_HOVER;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, palette::ACCENT_SKY);
+    // Open dropdowns
+    visuals.widgets.open.bg_fill = palette::BG_CONTROL_HOVER;
+    visuals.widgets.open.weak_bg_fill = palette::BG_CONTROL_HOVER;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, palette::ACCENT_BLUE_BORDER);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, palette::TEXT_PRIMARY);
-    visuals.widgets.open.corner_radius = CornerRadius::same(6);
+    visuals.widgets.open.corner_radius = CornerRadius::same(8);
 
     let mut style = Style {
         visuals,
@@ -221,16 +213,16 @@ fn apply_dark_studio_style(ctx: &egui::Context) {
     };
 
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 4.5);
-    style.spacing.window_margin = Margin::same(14);
+    style.spacing.button_padding = egui::vec2(11.0, 5.0);
+    style.spacing.window_margin = Margin::same(16);
     style.spacing.combo_height = 220.0;
-    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.scroll.bar_width = 5.0;
     style.spacing.scroll.bar_inner_margin = 3.0;
     style.spacing.scroll.bar_outer_margin = 2.0;
 
     style
         .text_styles
-        .insert(TextStyle::Heading, FontId::new(16.0, FontFamily::Proportional));
+        .insert(TextStyle::Heading, FontId::new(15.5, FontFamily::Proportional));
     style
         .text_styles
         .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
@@ -244,39 +236,28 @@ fn apply_dark_studio_style(ctx: &egui::Context) {
         .text_styles
         .insert(TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace));
 
-    // Lock egui 0.31 to Dark studio theme even when Windows 11 uses Light App Mode,
-    // and populate both Dark and Light style slots so TextEdit/ComboBox/Window stay dark.
+    // Lock egui 0.31 to Dark obsidian styling even on Windows 11 Light App Mode.
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
 }
 
-/// Elevated studio card frame with optional active accent highlight.
-pub fn card_frame(active: bool, accent: Color32) -> egui::Frame {
-    let fill = if active {
-        palette::BG_CARD_ACTIVE
-    } else {
-        palette::BG_CARD
-    };
-    let border = if active {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 115)
-    } else {
-        palette::BORDER_SUBTLE
-    };
+/// Primary elevated obsidian surface with razor-thin hairline border.
+pub fn surface_card() -> egui::Frame {
     egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 10))
+        .fill(palette::BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, palette::HAIRLINE))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(0))
 }
 
-/// Recessed surface well for lists, dropzones, and command blocks.
-pub fn well_frame(stroke_color: Color32) -> egui::Frame {
+/// Recessed code / dropzone / well container.
+pub fn inset_well() -> egui::Frame {
     egui::Frame::new()
-        .fill(palette::BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, stroke_color))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
+        .fill(palette::BG_INPUT)
+        .stroke(Stroke::new(1.0_f32, palette::HAIRLINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 9))
 }
 
 #[cfg(test)]
@@ -284,7 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_cjk_font_candidate_exists() {
+    fn windows_cjk_and_symbol_fonts_exist() {
         #[cfg(windows)]
         {
             let found = WINDOWS_CJK_FONT_CANDIDATES
