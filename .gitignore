@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.exe
+*.pdb
+*.log
+config.json
+config.json.*.tmp
+.DS_Store
+Thumbs.db
